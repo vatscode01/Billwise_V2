@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 60
     openai_api_key: str = ""
+    cors_origins: str = "http://localhost:3000"
 
     # Email / SMTP settings (Week 6)
     mail_username: str = ""
@@ -26,6 +27,7 @@ class Settings(BaseSettings):
 
     class Config:
         env_file = ".env"
+        extra = "ignore"
 
 
 settings = Settings()

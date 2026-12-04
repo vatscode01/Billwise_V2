@@ -18,8 +18,12 @@ depends_on = None
 
 
 def upgrade():
-    billing_cycle_enum = postgresql.ENUM("monthly", "yearly", name="billing_cycle")
-    subscription_status_enum = postgresql.ENUM("active", "cancelled", name="subscription_status")
+    billing_cycle_enum = postgresql.ENUM(
+        "monthly", "yearly", name="billing_cycle", create_type=False
+    )
+    subscription_status_enum = postgresql.ENUM(
+        "active", "cancelled", name="subscription_status", create_type=False
+    )
     billing_cycle_enum.create(op.get_bind(), checkfirst=True)
     subscription_status_enum.create(op.get_bind(), checkfirst=True)
 

@@ -1,0 +1,561 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=0.8in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{listings}
+\usepackage{hyperref}
+\usepackage{parskip}
+\usepackage{titlesec}
+
+\definecolor{primary}{RGB}{24, 90, 157}
+\definecolor{accent}{RGB}{45, 55, 72}
+\definecolor{codebg}{RGB}{245, 247, 250}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=primary,
+    urlcolor=primary
+}
+
+\titleformat{\section}{\Large\bfseries\color{primary}}{}{0em}{}[\titlerule]
+\titleformat{\subsection}{\large\bfseries\color{accent}}{}{0em}{}
+
+\lstset{
+    basicstyle=\ttfamily\small,
+    backgroundcolor=\color{codebg},
+    frame=single,
+    rulecolor=\color{gray!30},
+    breaklines=true,
+    showstringspaces=false
+}
+
+\newcommand{\qa}[2]{
+    \subsection*{#1}
+    \textbf{Answer:} #2
+}
+
+\newcommand{\followup}[2]{
+    \item \textbf{#1} #2
+}
+
+\title{\textbf{BillWise --- Interview Questions \& Simple Answers}}
+\author{Project Reference Guide}
+\date{}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\newpage
+
+% ==============================================================================
+\section{Round 1: Project Overview \& Architecture}
+% ==============================================================================
+
+\qa{Q1. Tell me about your BillWise project. What problem does it solve, and why did you decide to build it?}{
+BillWise is a full-stack personal bill and subscription tracker with AI-powered receipt/invoice extraction, automated email reminders, and spending analytics. I built it because people often miss bill due dates or forget recurring subscriptions, leading to late fees and wasted money.}
+\begin{itemize}[leftmargin=*]
+    \followup{What problem were you trying to solve?}{Manual bill tracking in spreadsheets is tedious and error-prone, and people often forget due dates or lose track of recurring monthly/yearly subscriptions.}
+    \followup{Who is the target user?}{Individuals, students, and young professionals who want a simple place to track utility bills, invoices, and subscriptions.}
+    \followup{What are the main features?}{JWT authentication, bill CRUD with ``mark paid'', AI bill extraction from PDFs/images (\texttt{POST /bills/extract}), subscription tracking, dashboard stats/charts, and automated due-date email reminders.}
+    \followup{What makes your application different from a normal expense tracker?}{Instead of only logging past expenses, BillWise tracks \textit{upcoming/overdue bills}, \textit{recurring subscriptions}, sends \textit{proactive email reminders}, and uses \textit{AI} to auto-fill bill details from uploaded PDFs or images.}
+    \followup{What was your individual contribution?}{I designed and built the backend REST APIs in FastAPI, database models and Alembic migrations, AI extraction pipeline with OpenAI, email reminder scheduler, Docker setup, and connected it to the Next.js frontend.}
+\end{itemize}
+
+\qa{Q2. Explain the complete architecture of your application.}{
+BillWise follows a three-tier containerized architecture: a Next.js (React/TypeScript) frontend, a FastAPI (Python) backend REST API, and a relational database (PostgreSQL in Docker / SQLite in lightweight/test setups), plus external integrations for OpenAI and SMTP email.}
+\begin{itemize}[leftmargin=*]
+    \followup{What happens when a user submits an expense?}{The frontend sends an HTTP \texttt{POST /bills} request with a JWT token and JSON body. FastAPI validates the token and Pydantic schema, saves the bill to the database via SQLAlchemy, and returns the created bill with status \texttt{201}.}
+    \followup{How does the frontend communicate with FastAPI?}{Over HTTP/HTTPS using JSON payloads (and \texttt{multipart/form-data} for file uploads) with a \texttt{Bearer} JWT token in the \texttt{Authorization} header.}
+    \followup{How does FastAPI interact with SQLite/the database?}{Through SQLAlchemy ORM sessions (\texttt{get\_db} dependency in \texttt{deps/database.py}), which opens a session per request and safely closes it in a \texttt{finally} block.}
+    \followup{Where does the OpenAI API come into the picture?}{In \texttt{POST /bills/extract} (\texttt{app/core/ai.py}). When a user uploads a PDF or image, the backend sends the extracted text or base64 image to OpenAI (\texttt{gpt-4o-mini}) to extract structured fields like provider, amount, currency, and due date.}
+    \followup{Can you draw the architecture on a whiteboard?}{Yes: \texttt{User Browser (Next.js :3000)} $\rightarrow$ \texttt{FastAPI Backend (:8000)} $\rightarrow$ \texttt{Database (PostgreSQL/SQLite)}, with side calls from FastAPI to \texttt{OpenAI API}, \texttt{SMTP Server} (APScheduler reminders), and \texttt{Alembic} for migrations.}
+    \followup{How do the different components communicate?}{Frontend $\leftrightarrow$ Backend via REST/JSON; Backend $\leftrightarrow$ DB via SQLAlchemy over TCP/file; Backend $\leftrightarrow$ OpenAI via HTTPS REST SDK; Scheduler $\leftrightarrow$ Users via SMTP.}
+\end{itemize}
+
+\qa{Q3. Why did you choose Python, FastAPI, SQLite/PostgreSQL, and Docker?}{
+They offer fast development, strong data validation, type safety, and reliable deployment.}
+\begin{itemize}[leftmargin=*]
+    \followup{Why FastAPI instead of Flask or Django?}{FastAPI gives automatic request/response validation via Pydantic, built-in Swagger/OpenAPI docs, native \texttt{async} support, and much faster performance than Flask/Django for API-first backends.}
+    \followup{Why SQLite instead of PostgreSQL or MySQL?}{SQLite is zero-configuration and file-based, making it great for local prototyping and fast automated tests. (In production/Docker Compose, BillWise uses PostgreSQL for concurrency.)}
+    \followup{Why Python instead of Java?}{Python has minimal boilerplate, great AI/PDF libraries (\texttt{openai}, \texttt{pdfplumber}), and lets us build and iterate on APIs much faster.}
+    \followup{What advantages does Docker provide?}{``Build once, run anywhere'' consistency, isolated dependencies, easy multi-service orchestration (\texttt{docker-compose.yml} for DB + backend + frontend), and simple deployment.}
+    \followup{What would you change if you rebuilt this application?}{I would add async database/OpenAI calls, background job queues (like Celery/RQ) for AI extraction, rate limiting, and receipt deduplication via file hashing.}
+\end{itemize}
+
+\qa{Q4. You mentioned processing 80+ transactions. What exactly do you mean by processing?}{
+Processing means ingesting bill/transaction records (manual entry or AI receipt extraction), validating types and business rules, storing them safely in the database, and aggregating them for dashboard stats and reminders.}
+\begin{itemize}[leftmargin=*]
+    \followup{Were transactions added manually, uploaded through receipts, or both?}{Both: users can type bills manually or upload PDF/JPEG/PNG receipts to auto-extract fields before saving.}
+    \followup{How did you validate transaction data?}{Using Pydantic schemas (\texttt{BillCreate}, \texttt{BillUpdate}) which enforce positive amounts (\texttt{gt=0}), 3-letter uppercase currency codes, valid dates, and valid enums.}
+    \followup{How were transactions stored?}{In the \texttt{bills} and \texttt{subscriptions} tables using \texttt{Numeric(12, 2)} (never float) to avoid rounding errors, linked to \texttt{users.id}.}
+    \followup{How did you prevent duplicate transactions?}{Currently users review extracted data before saving; to strictly prevent duplicates at scale, we can store a SHA-256 hash of the uploaded receipt or add a unique constraint on \texttt{(user\_id, provider, due\_date, amount)}.}
+    \followup{How did you test the system with 80+ transactions?}{Using Pytest API tests (\texttt{tests/test\_bills.py}, \texttt{test\_dashboard.py}, etc.) and seeded test records to verify pagination, filtering, and dashboard aggregation accuracy.}
+\end{itemize}
+
+% ==============================================================================
+\section{Round 2: Python and FastAPI}
+% ==============================================================================
+
+\qa{Q5. What is FastAPI? How does it work internally?}{
+FastAPI is a modern Python web framework for building APIs. Internally, it builds on \textbf{Starlette} (for ASGI routing, middleware, and HTTP handling) and \textbf{Pydantic} (for data validation and serialization).}
+\begin{itemize}[leftmargin=*]
+    \followup{What is an API endpoint?}{A specific URL path + HTTP method (e.g., \texttt{GET /bills}) where a server listens for requests and returns a response.}
+    \followup{What is an HTTP request?}{A message sent by a client to a server containing a method, URL, headers (like \texttt{Authorization}), and an optional body.}
+    \followup{What is an HTTP response?}{The server's reply containing a status code (e.g., \texttt{200}), headers, and a body (usually JSON).}
+    \followup{What is ASGI?}{Asynchronous Server Gateway Interface --- the modern Python standard that allows web servers and frameworks to handle async, non-blocking I/O and WebSockets.}
+    \followup{What is the difference between WSGI and ASGI?}{WSGI is synchronous (one request per thread/worker at a time), while ASGI supports both synchronous and asynchronous (\texttt{async}/\texttt{await}) execution for high concurrency.}
+    \followup{What is the role of Uvicorn?}{Uvicorn is the lightning-fast ASGI web server that listens on a port, receives raw HTTP requests, and passes them to the FastAPI application.}
+\end{itemize}
+
+\qa{Q6. Explain the difference between GET, POST, PUT, PATCH, and DELETE.}{
+\texttt{GET} reads data, \texttt{POST} creates new resources, \texttt{PUT} replaces/updates a resource, \texttt{PATCH} partially updates a resource, and \texttt{DELETE} removes a resource.}
+\begin{itemize}[leftmargin=*]
+    \followup{Which method would you use to create an expense?}{\texttt{POST} (e.g., \texttt{POST /bills}).}
+    \followup{Which method would you use to update an expense?}{\texttt{PUT} or \texttt{PATCH} (in BillWise, \texttt{PUT /bills/\{bill\_id\}} is used with \texttt{exclude\_unset=True} so partial updates also work cleanly).}
+    \followup{Is POST idempotent?}{No.}
+    \followup{What does idempotency mean?}{Calling the same request multiple times produces the same server state as calling it once (e.g., \texttt{GET}, \texttt{PUT}, \texttt{DELETE} are idempotent; \texttt{POST} is not).}
+    \followup{What happens when the same POST request is submitted twice?}{Without an idempotency key, it creates two separate records in the database.}
+\end{itemize}
+
+\qa{Q7. What is Pydantic, and how does FastAPI use it?}{
+Pydantic is a Python data validation library based on type hints. FastAPI uses it to automatically parse incoming JSON, validate types/constraints, return clear \texttt{422} errors on bad input, and serialize database models into JSON responses.}
+\begin{itemize}[leftmargin=*]
+    \followup{What is data validation?}{Checking that incoming data matches the expected types, formats, and business rules before processing it.}
+    \followup{What happens when a user sends an invalid amount?}{FastAPI + Pydantic automatically reject the request with HTTP \texttt{422 Unprocessable Entity} and a JSON error explaining which field failed.}
+    \followup{How would you validate that the transaction amount is positive?}{Using \texttt{Field(gt=0)} on the \texttt{amount: Decimal} field in the Pydantic schema.}
+    \followup{What is a BaseModel?}{The base class in Pydantic that all request/response schemas inherit from to gain automatic parsing, validation, and \texttt{.model\_dump()} methods.}
+    \followup{What is the difference between request validation and database validation?}{Request validation checks API input at the boundary (Pydantic), while database validation enforces data integrity at storage time (SQL constraints like \texttt{NOT NULL}, \texttt{FOREIGN KEY}, \texttt{CHECK}).}
+\end{itemize}
+
+\qa{Q8. What is the difference between synchronous and asynchronous programming in Python?}{
+Synchronous code runs tasks one after another, blocking until each finishes. Asynchronous code uses an event loop so a task waiting on I/O (network/disk) can pause and let other tasks run.}
+\begin{itemize}[leftmargin=*]
+    \followup{What are async and await?}{\texttt{async def} defines a coroutine function; \texttt{await} pauses that coroutine until an I/O operation finishes, freeing the event loop to handle other requests.}
+    \followup{What happens when an asynchronous function calls an external API?}{With an async HTTP client (like \texttt{httpx} or \texttt{AsyncOpenAI}), the server handles other incoming users while waiting for the API response.}
+    \followup{Would you make your OpenAI API call asynchronous?}{Yes, using \texttt{AsyncOpenAI} with an \texttt{async def} endpoint prevents a slow OpenAI call from blocking the worker.}
+    \followup{Can asynchronous programming improve application performance?}{Yes, for I/O-bound workloads (API calls, DB queries), it greatly increases throughput and concurrency.}
+    \followup{Does async automatically make CPU-intensive work faster?}{No. CPU-bound work still blocks the event loop; for CPU work you need multiprocessing or worker processes.}
+\end{itemize}
+
+\qa{Q9. Suppose your OpenAI API takes 15 seconds to respond. Will other users be able to use your application?}{
+Yes, as long as the endpoint doesn't block the main event loop (e.g., FastAPI runs sync \texttt{def} routes in a threadpool, or better yet, we use \texttt{async def} with \texttt{AsyncOpenAI} or a background task queue).}
+\begin{itemize}[leftmargin=*]
+    \followup{What happens if your API endpoint is synchronous?}{FastAPI runs \texttt{def} routes in a threadpool, so other users can still be served until the threadpool is exhausted; however, calling a blocking client inside an \texttt{async def} route \textit{would} freeze the entire event loop.}
+    \followup{How would an asynchronous endpoint help?}{An \texttt{async def} endpoint using \texttt{await} handles thousands of waiting requests on a single thread without exhausting threadpool workers.}
+    \followup{What is non-blocking I/O?}{I/O operations where the thread initiates the request and moves on to other work instead of sitting idle waiting for bytes to arrive.}
+    \followup{Would you use background tasks?}{Yes, for heavy receipt processing we can return \texttt{202 Accepted} immediately and process the file in a background worker (e.g., Celery/Redis).}
+    \followup{How would you implement a timeout?}{Pass \texttt{timeout=15.0} to the OpenAI client or wrap the call with \texttt{asyncio.wait\_for(..., timeout=15)}.}
+\end{itemize}
+
+\qa{Q10. Explain exception handling in Python.}{
+Exception handling uses \texttt{try/except} blocks to catch runtime errors gracefully instead of crashing the application.}
+\begin{itemize}[leftmargin=*]
+    \followup{What is the difference between try, except, else, and finally?}{\texttt{try} runs risky code; \texttt{except} handles errors if raised; \texttt{else} runs only if no error occurred; \texttt{finally} always runs (used for cleanup like deleting temp files or closing DB sessions).}
+    \followup{What is a custom exception?}{A user-defined class inheriting from \texttt{Exception} (e.g., \texttt{ExtractionError}) to represent domain-specific failures cleanly.}
+    \followup{How would you handle a database connection failure?}{Catch \texttt{SQLAlchemyError}, log the real error server-side, rollback the session, and return HTTP \texttt{503 Service Unavailable} or \texttt{500}.}
+    \followup{How would you handle an OpenAI API timeout?}{Catch \texttt{APITimeoutError}, log it, and return a friendly \texttt{504 Gateway Timeout} or \texttt{502 Bad Gateway} message asking the user to retry or enter details manually.}
+    \followup{Should you expose internal exception details to users?}{No. Never expose stack traces, SQL queries, or API keys to users; log details internally and return a safe, generic error message.}
+\end{itemize}
+
+% ==============================================================================
+\section{Round 3: REST APIs and Backend Design}
+% ==============================================================================
+
+\qa{Q11. You mentioned developing four REST APIs. Can you explain what these APIs do?}{
+BillWise has four main API routers in \texttt{backend/app/routers/}: \textbf{Auth} (register/login), \textbf{Bills} (CRUD, mark-paid, AI extraction), \textbf{Subscriptions} (recurring subscription CRUD), and \textbf{Dashboard} (KPI stats and spending charts), plus a \texttt{/health} check.}
+\begin{itemize}[leftmargin=*]
+    \followup{What are their endpoints?}{\texttt{/auth/register}, \texttt{/auth/login}; \texttt{/bills}, \texttt{/bills/\{id\}}, \texttt{/bills/\{id\}/mark-paid}, \texttt{/bills/extract}; \texttt{/subscriptions}, \texttt{/subscriptions/\{id\}}; \texttt{/dashboard/stats}, \texttt{/dashboard/charts}; and \texttt{/health}.}
+    \followup{What HTTP methods do they use?}{\texttt{GET} (read/list/stats), \texttt{POST} (create/login/register/mark-paid/extract), \texttt{PUT} (update), and \texttt{DELETE} (remove).}
+    \followup{What are their request and response formats?}{JSON for all endpoints except \texttt{POST /bills/extract}, which accepts \texttt{multipart/form-data} (PDF/JPEG/PNG file) and returns JSON.}
+    \followup{How do you pass data between frontend and backend?}{Via JSON request/response bodies, URL path parameters (\texttt{\{bill\_id\}}), query parameters (\texttt{?status=unpaid}), and HTTP headers (\texttt{Authorization: Bearer <token>}).}
+    \followup{How do you handle invalid requests?}{Pydantic returns \texttt{422} for schema errors, and route handlers raise \texttt{HTTPException} (\texttt{400}, \texttt{401}, \texttt{404}) for business-rule errors.}
+\end{itemize}
+
+\qa{Q12. What is the difference between authentication and authorization?}{
+\textbf{Authentication} verifies \textit{who you are} (login/JWT), while \textbf{Authorization} verifies \textit{what you are allowed to do} (ownership/permissions).}
+\begin{itemize}[leftmargin=*]
+    \followup{How would you implement authentication in BillWise?}{Using password hashing (bcrypt/passlib) at registration and issuing signed JWT tokens at \texttt{POST /auth/login}.}
+    \followup{What is JWT?}{JSON Web Token --- a compact, digitally signed token containing claims (like \texttt{sub} user ID and \texttt{exp} expiration) that the server verifies without storing session state.}
+    \followup{What is a bearer token?}{An access token sent in the \texttt{Authorization: Bearer <token>} header; whoever ``bears'' (holds) it is granted access.}
+    \followup{How would you protect an API endpoint?}{By injecting \texttt{user: User = Depends(get\_current\_user)} into the FastAPI route, which decodes the JWT and rejects invalid/missing tokens with \texttt{401}.}
+    \followup{How would you ensure that one user cannot access another user's transactions?}{Every query filters by \texttt{Bill.user\_id == user.id}. If not found, it returns \texttt{404 Not Found} so it doesn't even reveal whether another user's bill ID exists.}
+\end{itemize}
+
+\qa{Q13. What are HTTP status codes?}{
+Standard 3-digit numbers returned by a server to indicate whether a request succeeded or why it failed (\texttt{2xx} success, \texttt{4xx} client error, \texttt{5xx} server error).}
+\begin{itemize}[leftmargin=*]
+    \followup{When would you return 200?}{For successful \texttt{GET}, \texttt{PUT}, or action requests (like \texttt{POST /auth/login} or \texttt{mark-paid}) that return data.}
+    \followup{What is the difference between 200 and 201?}{\texttt{200 OK} means general success; \texttt{201 Created} specifically means a new resource was created (used in \texttt{POST /auth/register}, \texttt{POST /bills}, \texttt{POST /subscriptions}).}
+    \followup{When would you return 400 versus 422?}{\texttt{400 Bad Request} is for business/syntax errors (e.g., duplicate email or unsupported file type); \texttt{422 Unprocessable Entity} is for Pydantic schema/type validation failures.}
+    \followup{What does 401 mean?}{\texttt{Unauthorized} --- missing, invalid, or expired authentication credentials.}
+    \followup{What does 403 mean?}{\texttt{Forbidden} --- you are authenticated, but you lack permission to access that resource.}
+    \followup{When would you return 404 or 500?}{\texttt{404 Not Found} when a bill/subscription doesn't exist (or isn't owned by the user); \texttt{500 Internal Server Error} for unexpected server/API crashes.}
+\end{itemize}
+
+\qa{Q14. What is the difference between REST and SOAP?}{
+REST is a lightweight architectural style using standard HTTP and JSON, whereas SOAP is a strict, heavier protocol that relies exclusively on XML envelopes and WSDL contracts.}
+\begin{itemize}[leftmargin=*]
+    \followup{What is statelessness in REST?}{Each request must contain all information needed to process it (like the JWT token); the server does not store client session state in memory.}
+    \followup{Why is JSON commonly used?}{It is human-readable, lightweight, fast to parse, and natively supported by JavaScript/browsers and Python.}
+    \followup{What is serialization?}{Converting an in-memory object (like a SQLAlchemy model) into a transferable format like JSON.}
+    \followup{What is deserialization?}{Converting incoming JSON text back into validated Python objects (via Pydantic).}
+    \followup{What are REST API design best practices?}{Use noun-based resource URLs (\texttt{/bills}), proper HTTP methods and status codes, stateless auth, consistent error responses, pagination, and API versioning.}
+\end{itemize}
+
+\qa{Q15. Suppose your API receives 1,000 requests simultaneously. How would you handle them?}{
+By running multiple worker processes behind a load balancer, using async I/O, connection pooling, rate limiting, and caching.}
+\begin{itemize}[leftmargin=*]
+    \followup{What are the limitations of your current application?}{Single backend instance, synchronous OpenAI calls, no Redis cache, and no rate limiting yet.}
+    \followup{Would you introduce multiple server instances?}{Yes, run multiple Uvicorn/Gunicorn workers or scale backend containers horizontally.}
+    \followup{What is load balancing?}{Distributing incoming traffic across multiple backend instances (e.g., via Nginx or a cloud load balancer) so no single server is overwhelmed.}
+    \followup{What is rate limiting?}{Restricting how many requests a user/IP can make per minute (e.g., via SlowAPI/Redis) to prevent abuse and protect OpenAI costs.}
+    \followup{How would you prevent an API from being overloaded?}{Combine rate limiting, request timeouts, connection pooling, caching (\texttt{/dashboard/stats}), and queuing heavy AI jobs.}
+    \followup{How would you monitor API performance?}{Track request latency (p95/p99), error rates (4xx/5xx), throughput (RPS), and DB query times using Prometheus/Grafana or OpenTelemetry.}
+\end{itemize}
+
+% ==============================================================================
+\section{Round 4: Database and SQL}
+% ==============================================================================
+
+\qa{Q16. Explain how you designed the database for BillWise.}{
+BillWise uses a normalized relational schema managed with SQLAlchemy and Alembic migrations, centered around users owning bills and subscriptions.}
+\begin{itemize}[leftmargin=*]
+    \followup{What tables did you create?}{Three core tables: \texttt{users}, \texttt{bills}, and \texttt{subscriptions}.}
+    \followup{What columns would you include in a transactions/bills table?}{\texttt{id} (UUID PK), \texttt{user\_id} (UUID FK), \texttt{provider}, \texttt{amount} (\texttt{Numeric(12,2)}), \texttt{currency}, \texttt{due\_date}, \texttt{billing\_period}, \texttt{status}, \texttt{notes}, \texttt{created\_at}, \texttt{updated\_at}.}
+    \followup{What would be the primary key?}{\texttt{id} as a \texttt{UUID} (generated via \texttt{uuid.uuid4}), which avoids guessable sequential IDs.}
+    \followup{Would you have a separate expense categories table?}{Yes, if expanding into general expense tracking, a \texttt{categories} table referenced by \texttt{category\_id} avoids duplicate/misspelled category names.}
+    \followup{What relationships exist between the tables?}{One-to-many: one \texttt{User} has many \texttt{Bills} and many \texttt{Subscriptions}.}
+    \followup{How would you represent users and their transactions?}{Each \texttt{bills} and \texttt{subscriptions} row has a non-null, indexed \texttt{user\_id} foreign key pointing to \texttt{users.id}.}
+\end{itemize}
+
+\qa{Q17. What is the difference between a primary key and a foreign key?}{
+A \textbf{primary key} uniquely identifies each row in a table (cannot be NULL or duplicate), while a \textbf{foreign key} references a primary key in another table to link them.}
+\begin{itemize}[leftmargin=*]
+    \followup{Can a table have multiple primary keys?}{No, a table can have only one primary key, though it can be a \textit{composite} primary key made of multiple columns.}
+    \followup{Can a foreign key contain NULL?}{Yes, if the relationship is optional (though in BillWise \texttt{user\_id} is \texttt{NOT NULL} because every bill must belong to a user).}
+    \followup{What is referential integrity?}{Ensuring every foreign key value always points to an existing row in the parent table (no orphan records).}
+    \followup{What happens when you delete a referenced record?}{Depending on the constraint: it either blocks the delete (\texttt{RESTRICT}), deletes child rows too (\texttt{CASCADE}), or sets the FK to \texttt{NULL} (\texttt{SET NULL}).}
+\end{itemize}
+
+\qa{Q18. What is database normalization?}{
+Organizing tables and columns to reduce data redundancy and prevent update/insert/delete anomalies.}
+\begin{itemize}[leftmargin=*]
+    \followup{Explain 1NF, 2NF, and 3NF.}{\textbf{1NF:} Atomic values, no repeating groups. \textbf{2NF:} In 1NF and all non-key columns depend on the whole primary key. \textbf{3NF:} In 2NF and no transitive dependencies (non-key columns don't depend on other non-key columns).}
+    \followup{Why is normalization important?}{It keeps data consistent, saves storage, and prevents conflicting updates.}
+    \followup{What is denormalization?}{Intentionally adding redundant data or precomputed totals to speed up read-heavy queries.}
+    \followup{Can excessive normalization affect performance?}{Yes, too many joins across dozens of small tables can slow down read queries.}
+\end{itemize}
+
+\qa{Q19. Why did you choose SQLite instead of PostgreSQL?}{
+SQLite is great for local development and fast in-memory/file unit tests because it needs zero setup; in Docker/production, BillWise uses PostgreSQL.}
+\begin{itemize}[leftmargin=*]
+    \followup{What are the limitations of SQLite?}{File-level write locking, no built-in user/role management, limited ALTER TABLE support, and not suited for multi-server horizontal scaling.}
+    \followup{How does SQLite handle concurrent writes?}{It allows multiple concurrent readers, but only \textbf{one writer at a time} (unless WAL mode is enabled, which still serializes writes).}
+    \followup{What happens when multiple requests try to write simultaneously?}{Writers wait for the lock; if it takes too long, SQLite raises a \texttt{database is locked} error.}
+    \followup{What is database locking?}{A mechanism to prevent two transactions from corrupting the same data at the same time.}
+    \followup{When would you migrate to PostgreSQL?}{As soon as you deploy to production with multiple concurrent users, multiple backend workers, or need robust row-level locking and types.}
+\end{itemize}
+
+\qa{Q20. What are ACID properties?}{
+Four guarantees that keep database transactions reliable: \textbf{Atomicity}, \textbf{Consistency}, \textbf{Isolation}, and \textbf{Durability}.}
+\begin{itemize}[leftmargin=*]
+    \followup{Explain Atomicity, Consistency, Isolation, and Durability.}{\textbf{Atomicity:} All-or-nothing execution. \textbf{Consistency:} DB moves from one valid state to another. \textbf{Isolation:} Concurrent transactions don't interfere with each other. \textbf{Durability:} Committed data survives crashes.}
+    \followup{What is a transaction in DBMS?}{A logical unit of work (one or more SQL statements) executed together.}
+    \followup{What happens when one operation in a transaction fails?}{The entire transaction is rolled back so no partial changes are left behind.}
+    \followup{What are COMMIT and ROLLBACK?}{\texttt{COMMIT} permanently saves all changes in the transaction; \texttt{ROLLBACK} undoes all changes since the transaction began.}
+    \followup{How would ACID properties help in an expense management application?}{They ensure balances, bill statuses, and multi-step updates never get half-saved or corrupted during concurrent requests or crashes.}
+\end{itemize}
+
+\qa{Q21. What is an index in a database?}{
+A data structure (usually a B-Tree) that lets the database find rows quickly without scanning the entire table.}
+\begin{itemize}[leftmargin=*]
+    \followup{How does an index improve query performance?}{It turns a full table scan $O(N)$ into a fast tree lookup $O(\log N)$.}
+    \followup{What are the disadvantages of indexing?}{Extra disk space and slightly slower \texttt{INSERT}/\texttt{UPDATE}/\texttt{DELETE} operations because the index must also be updated.}
+    \followup{Would you create an index on the transaction date?}{Yes, because dashboard queries filter and sort heavily by \texttt{due\_date}.}
+    \followup{Would you create an index on the category column?}{Only if it has enough distinct values and is frequently filtered/grouped; low-cardinality columns benefit less.}
+    \followup{What is a composite index?}{An index on two or more columns together, such as \texttt{(user\_id, due\_date)} or \texttt{(user\_id, status)}, which speeds up user-scoped filtered queries.}
+\end{itemize}
+
+\subsection*{Q22. Write an SQL query to calculate total expenses for each category.}
+\textbf{Answer:}
+\begin{lstlisting}[language=SQL]
+SELECT category, SUM(amount) AS total_spent
+FROM bills
+WHERE user_id = :user_id AND status = 'paid'
+GROUP BY category;
+\end{lstlisting}
+\begin{itemize}[leftmargin=*]
+    \followup{How would you calculate total monthly expenses?}{Group by year and month: \texttt{SELECT DATE\_TRUNC('month', due\_date) AS month, SUM(amount) FROM bills WHERE status = 'paid' GROUP BY month ORDER BY month;}.}
+    \followup{How would you find the highest-spending category?}{Add \texttt{ORDER BY total\_spent DESC LIMIT 1} to the category aggregation query.}
+    \followup{How would you retrieve the top five transactions?}{\texttt{SELECT * FROM bills WHERE user\_id = :user\_id ORDER BY amount DESC LIMIT 5;}.}
+    \followup{How would you filter expenses between two dates?}{\texttt{WHERE due\_date BETWEEN '2026-01-01' AND '2026-01-31'}.}
+    \followup{What is the difference between WHERE and HAVING?}{\texttt{WHERE} filters individual rows \textit{before} grouping; \texttt{HAVING} filters aggregated groups \textit{after} \texttt{GROUP BY}.}
+\end{itemize}
+
+\qa{Q23. What is the difference between JOIN and UNION?}{
+\texttt{JOIN} combines columns from multiple tables side-by-side based on a related key; \texttt{UNION} stacks rows from two queries with matching columns on top of each other.}
+\begin{itemize}[leftmargin=*]
+    \followup{Explain INNER JOIN.}{Returns only rows that have matching values in both tables.}
+    \followup{Explain LEFT JOIN.}{Returns all rows from the left table, plus matched rows from the right table (or \texttt{NULL} if no match).}
+    \followup{Explain RIGHT JOIN.}{Returns all rows from the right table, plus matched rows from the left table (or \texttt{NULL} if no match).}
+    \followup{Explain FULL OUTER JOIN.}{Returns all rows from both tables, filling \texttt{NULL} where there is no match on either side.}
+    \followup{What happens when you join two tables without a proper condition?}{Every row in table A pairs with every row in table B.}
+    \followup{What is a Cartesian product?}{That all-with-all pairing ($M \times N$ rows) produced when a \texttt{JOIN} has no \texttt{ON} condition.}
+\end{itemize}
+
+% ==============================================================================
+\section{Round 5: OpenAI API and AI Integration}
+% ==============================================================================
+
+\qa{Q24. How did you integrate OpenAI into BillWise?}{
+Through the official \texttt{openai} Python SDK in \texttt{backend/app/core/ai.py}, using structured outputs (\texttt{client.beta.chat.completions.parse}) to extract bill fields into a Pydantic model.}
+\begin{itemize}[leftmargin=*]
+    \followup{Which OpenAI model did you use?}{\texttt{gpt-4o-mini} (fast, low-cost, and supports both text and vision).}
+    \followup{How did you make API calls?}{Via \texttt{client.beta.chat.completions.parse()} with system/user messages and \texttt{response\_format=ExtractedBillData}.}
+    \followup{What information did you send to the model?}{Either extracted PDF text (\texttt{pdfplumber}) or a base64-encoded JPEG/PNG image.}
+    \followup{What information did you expect in return?}{A structured \texttt{ExtractedBillData} object: \texttt{provider}, \texttt{amount}, \texttt{currency}, \texttt{due\_date}, and \texttt{billing\_period}.}
+    \followup{How did you handle API errors?}{Wrapped the extraction in \texttt{try/except} in \texttt{/bills/extract}, cleaning up temp files in \texttt{finally} and returning an HTTP error if extraction fails.}
+    \followup{How did you store your API key securely?}{In environment variables (\texttt{.env}), loaded via Pydantic \texttt{BaseSettings} (\texttt{OPENAI\_API\_KEY}), never hardcoded in source code.}
+\end{itemize}
+
+\qa{Q25. You mentioned three AI workflows. Explain each one technically.}{
+In BillWise, AI extraction handles text PDFs and receipt images (and can be extended to categorization and natural-language spending insights).}
+\begin{itemize}[leftmargin=*]
+    \followup{How does receipt parsing work?}{PDFs are parsed with \texttt{pdfplumber} $\rightarrow$ text sent to \texttt{gpt-4o-mini}; images are base64-encoded $\rightarrow$ sent to \texttt{gpt-4o-mini} vision, returning \texttt{ExtractedBillData}.}
+    \followup{How does automated expense categorization work?}{Send the merchant/provider name and description to the LLM with a fixed list of allowed categories so it picks the best match.}
+    \followup{How are spending insights generated?}{Aggregate totals first in SQL/Python (never let the LLM do math), then optionally pass those verified summary numbers to the LLM to write plain-English advice.}
+    \followup{Do all three workflows use the same prompt?}{No. Each task needs a dedicated system prompt and output schema.}
+    \followup{Do all three workflows require separate API calls?}{Receipt parsing and categorization can be combined into one extraction call; spending insights is a separate periodic/on-demand call.}
+    \followup{How do you validate the model's output?}{Using Pydantic structured outputs (\texttt{response\_format=ExtractedBillData}) plus backend checks (positive amount, valid date, allowed category).}
+\end{itemize}
+
+\qa{Q26. How does receipt parsing work? Explain the complete pipeline.}{
+Upload file $\rightarrow$ validate MIME type $\rightarrow$ save to temp file $\rightarrow$ extract text (PDF) or base64 (image) $\rightarrow$ call \texttt{gpt-4o-mini} $\rightarrow$ parse into \texttt{ExtractedBillData} $\rightarrow$ delete temp file $\rightarrow$ return JSON to user for review.}
+\begin{itemize}[leftmargin=*]
+    \followup{How does the application read an uploaded receipt?}{FastAPI receives \texttt{UploadFile}, copies it to a \texttt{tempfile.NamedTemporaryFile}, and reads it based on \texttt{content\_type}.}
+    \followup{Did you send the receipt image directly to a vision-capable model, or use OCR first?}{Images go directly to \texttt{gpt-4o-mini} vision; PDFs use \texttt{pdfplumber} text extraction first.}
+    \followup{How do you extract the amount, date, merchant, and items?}{The system prompt instructs \texttt{gpt-4o-mini} to extract those fields and leave ambiguous/missing fields as \texttt{null}.}
+    \followup{How do you handle poor-quality images?}{Missing fields come back as \texttt{null}, and the frontend lets the user review and edit the form before saving.}
+    \followup{What happens when the model extracts the wrong amount?}{Because \texttt{/bills/extract} only pre-fills the form and doesn't auto-save, the user can correct the amount before clicking Save.}
+    \followup{How do you convert the response into structured data?}{\texttt{client.beta.chat.completions.parse(..., response\_format=ExtractedBillData)} automatically maps the response into a validated Pydantic object.}
+\end{itemize}
+
+\qa{Q27. How does your AI-based expense categorization work?}{
+The model classifies a bill/transaction into a predefined category based on the provider name and context.}
+\begin{itemize}[leftmargin=*]
+    \followup{How does the model determine the category?}{Using semantic understanding of the merchant name (e.g., ``Netflix'' $\rightarrow$ Entertainment, ``BESCOM'' $\rightarrow$ Utilities).}
+    \followup{What prompt did you provide?}{A system prompt listing the exact allowed categories and instructing the model to pick only one.}
+    \followup{Did you use predefined categories?}{Yes, predefined categories (Enum) keep charts and filters clean and consistent.}
+    \followup{What happens when the model returns a category that doesn't exist?}{Pydantic/backend validation rejects or maps unknown values to a safe fallback like \texttt{"Other"}.}
+    \followup{Why use OpenAI instead of a traditional ML classifier?}{Zero training data needed, handles unseen merchants out of the box, and works across multiple languages/formats.}
+    \followup{How would you measure categorization accuracy?}{Evaluate on a labeled test set of receipts/transactions using accuracy and confusion matrix metrics.}
+\end{itemize}
+
+\qa{Q28. What is prompt engineering?}{
+Designing clear instructions, constraints, and examples for an LLM so it produces accurate, consistent outputs.}
+\begin{itemize}[leftmargin=*]
+    \followup{What makes a good prompt?}{Clear role, explicit rules, edge-case instructions (e.g., ``return null if unsure''), and a strict output schema.}
+    \followup{What is the difference between system and user messages?}{The \texttt{system} message sets the rules and persona; the \texttt{user} message provides the actual input data (receipt text/image).}
+    \followup{What is zero-shot prompting?}{Asking the model to perform a task using only instructions, with no examples.}
+    \followup{What is few-shot prompting?}{Providing 2--5 input/output examples inside the prompt to guide formatting and edge cases.}
+    \followup{How can you constrain an LLM to return JSON?}{Use OpenAI Structured Outputs (\texttt{response\_format=PydanticModel}) or JSON mode.}
+    \followup{What is the temperature parameter?}{Controls randomness (\texttt{0} = deterministic/focused, higher = more creative). Financial extraction should use low temperature (e.g., \texttt{0}).}
+\end{itemize}
+
+\qa{Q29. What is an LLM hallucination?}{
+When an LLM confidently invents information that is not present in the input (like making up a due date or amount).}
+\begin{itemize}[leftmargin=*]
+    \followup{Why do hallucinations happen?}{LLMs predict probable next tokens rather than verifying facts against a database.}
+    \followup{How can you reduce them?}{Use low temperature, explicitly instruct ``leave as null if not found'', use structured outputs, and ground insights in SQL data.}
+    \followup{Would you trust an LLM response directly for financial information?}{No. Always treat LLM output as a draft that must be validated by code and confirmed by the user.}
+    \followup{How would you validate extracted transaction amounts?}{Check that \texttt{amount > 0}, is a valid \texttt{Decimal}, and falls within a sane range before saving.}
+    \followup{What would you do if the model invents a transaction category?}{Reject it via Enum validation or map it to \texttt{"Other"}.}
+\end{itemize}
+
+\qa{Q30. Suppose OpenAI returns an invalid JSON response. What would your application do?}{
+Structured outputs prevent most syntax errors, but if parsing or validation fails, the backend catches the exception, logs it, and asks the user to retry or enter manually.}
+\begin{itemize}[leftmargin=*]
+    \followup{How would you parse the response?}{Using \texttt{response.choices[0].message.parsed} with Pydantic validation.}
+    \followup{How would you validate it?}{Pydantic checks field types and constraints; custom checks ensure sanity.}
+    \followup{Would you retry the API call?}{Yes, 1--2 retries for transient network/rate-limit errors, with a short backoff.}
+    \followup{How would you handle repeated failures?}{Return an error response (\texttt{502}/\texttt{503}) and let the user fall back to manual entry.}
+    \followup{Would you store an incomplete response?}{Only as a draft if the user edits it; never save invalid/corrupted financial records directly.}
+    \followup{How would you log the error?}{Log the error type, request ID, and timestamp using Python's \texttt{logging} module (without logging sensitive receipt PII).}
+\end{itemize}
+
+\qa{Q31. How does your application generate spending insights?}{
+In BillWise, \texttt{/dashboard/stats} and \texttt{/dashboard/charts} compute all spending totals, monthly trends, and top providers directly via \textbf{SQL aggregations}.}
+\begin{itemize}[leftmargin=*]
+    \followup{Do you calculate totals using SQL, pandas, or the OpenAI API?}{SQL (\texttt{SUM}, \texttt{COUNT}, \texttt{GROUP BY}) --- never an LLM, because LLMs are bad at exact arithmetic.}
+    \followup{What data is sent to the LLM?}{If generating natural-language tips, only pre-aggregated, anonymized summaries (e.g., ``Utilities: 40\%''), not raw PII.}
+    \followup{How do you calculate monthly spending?}{Group paid bills by \texttt{year} and \texttt{month} of \texttt{due\_date} over the last 6 months, zero-filling empty months.}
+    \followup{How would you identify unusual spending?}{Compare the current month's category/provider spend against the 3--6 month rolling average (e.g., flag $>30\%$ spikes).}
+    \followup{How would you prevent an LLM from generating insights unsupported by actual transaction data?}{Compute all numbers in SQL first, pass those exact numbers in the prompt, and instruct the LLM not to invent any figures.}
+    \followup{Why not generate all spending insights using SQL and Python?}{For charts and exact numbers, SQL/Python is best and is what BillWise uses; LLMs are only useful if you want conversational summaries.}
+\end{itemize}
+
+\qa{Q32. What are the disadvantages of using OpenAI in a financial application?}{
+API cost, network latency, external downtime, data privacy concerns, and non-deterministic outputs.}
+\begin{itemize}[leftmargin=*]
+    \followup{What about API cost?}{Every extraction costs tokens; high volume requires budget limits, rate limiting, and smaller models like \texttt{gpt-4o-mini}.}
+    \followup{What about latency?}{External LLM calls take 1--5+ seconds, much slower than local SQL queries.}
+    \followup{What about privacy?}{Sending receipts to a third-party API means financial data leaves your server; you must inform users and avoid sending unnecessary PII.}
+    \followup{What happens when the API is unavailable?}{AI extraction fails, so manual bill entry must still work independently.}
+    \followup{How would you reduce the number of API calls?}{Use \texttt{pdfplumber} for text PDFs, combine extraction + categorization into one call, and cache results.}
+    \followup{Would you cache responses?}{Yes, hash the uploaded file (SHA-256) and return cached extraction results if the exact same file is uploaded again.}
+    \followup{How would you protect sensitive receipt information?}{Use HTTPS/TLS, never log raw receipt text/images, and strip unnecessary personal details before sending.}
+\end{itemize}
+
+% ==============================================================================
+\section{Round 6: Docker, Testing and Debugging}
+% ==============================================================================
+
+\qa{Q33. Explain how you containerized BillWise using Docker.}{
+BillWise has a \texttt{Dockerfile} for the backend and frontend, orchestrated together with PostgreSQL in \texttt{docker-compose.yml}.}
+\begin{itemize}[leftmargin=*]
+    \followup{What is Docker?}{A platform that packages an app and all its dependencies into portable, isolated containers.}
+    \followup{What is a Docker image?}{A read-only blueprint/template containing the OS layer, Python runtime, dependencies, and app code.}
+    \followup{What is a Docker container?}{A live, running instance of a Docker image.}
+    \followup{What is a Dockerfile?}{A text file with step-by-step instructions (\texttt{FROM}, \texttt{COPY}, \texttt{RUN}, \texttt{CMD}) to build a Docker image.}
+    \followup{What is the difference between an image and a container?}{An image is like a class (static blueprint); a container is like an object (running instance).}
+    \followup{How do you expose the FastAPI port?}{Using \texttt{EXPOSE 8000} in the Dockerfile and \texttt{ports: - "8000:8000"} in \texttt{docker-compose.yml}.}
+    \followup{How do you pass environment variables into a container?}{Using \texttt{env\_file: - ./backend/.env} and the \texttt{environment:} block in \texttt{docker-compose.yml}.}
+\end{itemize}
+
+\qa{Q34. Suppose your BillWise application is running inside Docker, but its SQLite database disappears whenever you restart the container. What could be wrong?}{
+The SQLite file was stored inside the container's ephemeral writable layer, which is destroyed when the container is recreated.}
+\begin{itemize}[leftmargin=*]
+    \followup{What is a Docker volume?}{Persistent storage managed by Docker outside the container's lifecycle.}
+    \followup{What is the difference between a volume and a bind mount?}{A \textbf{volume} is managed by Docker in its storage directory; a \textbf{bind mount} maps a specific host folder/file directly into the container.}
+    \followup{How would you persist database data?}{Mount a named Docker volume (just like \texttt{billwise\_pgdata:/var/lib/postgresql/data} in \texttt{docker-compose.yml}).}
+    \followup{Where should the SQLite database file be stored?}{Inside a mounted volume directory (e.g., \texttt{/app/data/billwise.db}), not in the ephemeral container root.}
+    \followup{How would you troubleshoot this problem?}{Run \texttt{docker inspect <container>} to check \texttt{Mounts}, and verify \texttt{DATABASE\_URL} points to the mounted path.}
+\end{itemize}
+
+\qa{Q35. How did you test your application?}{
+Using \textbf{Pytest} and FastAPI's \texttt{TestClient} in \texttt{backend/tests/} (\texttt{test\_auth.py}, \texttt{test\_bills.py}, \texttt{test\_subscriptions.py}, \texttt{test\_dashboard.py}, \texttt{test\_extraction.py}, \texttt{test\_reminders.py}), plus Playwright E2E tests in \texttt{frontend/e2e/}.}
+\begin{itemize}[leftmargin=*]
+    \followup{What is unit testing?}{Testing a single function or module in isolation (e.g., password hashing or PDF text extraction).}
+    \followup{What is integration testing?}{Testing how multiple parts work together (e.g., API endpoint + SQLAlchemy + database).}
+    \followup{What is Pytest?}{A popular Python testing framework with fixtures, assertions, and plugins.}
+    \followup{What is an API test?}{Sending simulated HTTP requests via FastAPI's \texttt{TestClient} and asserting status codes and JSON responses.}
+    \followup{How would you test your expense categorization function?}{Pass sample merchant strings to the function (mocking OpenAI) and assert the returned category matches expectations.}
+    \followup{How would you test an API without actually calling OpenAI?}{Mock the OpenAI function/client using \texttt{unittest.mock.patch} or \texttt{monkeypatch} so tests are fast, free, and deterministic.}
+\end{itemize}
+
+\qa{Q36. Suppose your application works locally but fails inside Docker. How would you debug it?}{
+Check container logs, running processes, port bindings, environment variables, and network/DB connectivity.}
+\begin{itemize}[leftmargin=*]
+    \followup{How would you inspect container logs?}{\texttt{docker compose logs -f backend}.}
+    \followup{How would you check whether the application is listening on the right port?}{Ensure Uvicorn binds to \texttt{0.0.0.0:8000} (not \texttt{127.0.0.1}, which blocks external container traffic) and check \texttt{docker compose ps}.}
+    \followup{What are environment variables?}{Key-value config settings (like \texttt{DATABASE\_URL}, \texttt{OPENAI\_API\_KEY}) injected at runtime without changing code.}
+    \followup{What happens when dependencies are missing?}{The container crashes on startup with \texttt{ModuleNotFoundError}; fix by updating \texttt{requirements.txt} and rebuilding with \texttt{--no-cache}.}
+    \followup{How would you check database connectivity?}{Run \texttt{docker compose exec backend sh} and test reaching the DB host (e.g., \texttt{postgres:5432}, not \texttt{localhost}).}
+\end{itemize}
+
+% ==============================================================================
+\section{Round 7: Advanced Scenarios \& System Design}
+% ==============================================================================
+
+\qa{Q37. Suppose BillWise suddenly has 100,000 users. How would you redesign the application?}{
+Move to stateless horizontal scaling behind a load balancer, managed PostgreSQL with read replicas, Redis caching, and async background job queues.}
+\begin{itemize}[leftmargin=*]
+    \followup{Would SQLite still be appropriate?}{No, SQLite's single-writer lock would bottleneck immediately.}
+    \followup{Would you use PostgreSQL?}{Yes, with connection pooling (PgBouncer), proper indexes, and read replicas for dashboard analytics.}
+    \followup{Would you introduce Redis?}{Yes, for caching dashboard stats, rate limiting, and as a message broker for background tasks.}
+    \followup{How would you scale FastAPI?}{Run multiple stateless FastAPI containers behind Nginx/ALB with auto-scaling.}
+    \followup{How would you handle concurrent transactions?}{Use PostgreSQL ACID transactions, row-level locking, and idempotency keys.}
+    \followup{Would you introduce a message queue?}{Yes (e.g., Celery + Redis or RabbitMQ) for AI receipt extraction and bulk email reminders.}
+    \followup{How would you divide the application into services, if necessary?}{Keep a clean modular monolith first; if needed, split out an \textbf{AI Extraction Worker} and a \textbf{Notification/Reminder Service}.}
+\end{itemize}
+
+\qa{Q38. Two users upload the same receipt simultaneously. How would you prevent duplicate transactions?}{
+Use content hashing, idempotency keys, and database unique constraints.}
+\begin{itemize}[leftmargin=*]
+    \followup{What is idempotency?}{Ensuring repeated identical requests only apply the side effect once.}
+    \followup{Can you use a unique constraint?}{Yes, e.g., a unique constraint on \texttt{(user\_id, receipt\_hash)} or \texttt{(user\_id, provider, due\_date, amount)}.}
+    \followup{How would you identify duplicate receipts?}{Compute a SHA-256 hash of the uploaded file bytes (or extracted key fields).}
+    \followup{Would you use a receipt hash?}{Yes, storing \texttt{receipt\_hash} lets us detect exact duplicate uploads instantly before even calling OpenAI.}
+    \followup{How would you handle two requests arriving at almost exactly the same time?}{Rely on the database \texttt{UNIQUE} constraint (or Redis distributed lock); the second insert catches \texttt{IntegrityError} and returns the existing record.}
+\end{itemize}
+
+\qa{Q39. Suppose the OpenAI API successfully processes a receipt, but your SQLite/DB fails while saving the transaction. What happens?}{
+Without safeguards, the extracted data is lost and the API cost was wasted. We should persist or cache the extraction result first and retry the DB write.}
+\begin{itemize}[leftmargin=*]
+    \followup{Would you call OpenAI again when retrying?}{No, if we cache the extraction result by file hash or return it to the client/queue first.}
+    \followup{How could you avoid paying for the same API request twice?}{Cache the OpenAI JSON response in Redis or object storage keyed by the receipt's SHA-256 hash.}
+    \followup{What is a retry mechanism?}{Automatically re-attempting a failed operation a limited number of times.}
+    \followup{What is exponential backoff?}{Waiting progressively longer between retries (e.g., 1s, 2s, 4s) so you don't overwhelm a struggling service.}
+    \followup{How would you make your workflow fault-tolerant?}{Decouple extraction from saving via a durable queue, cache AI outputs, and use idempotent retries.}
+\end{itemize}
+
+\qa{Q40. Suppose a user claims that BillWise shows an incorrect monthly spending total. How would you investigate?}{
+Reproduce with the user's data, inspect the raw database rows, and verify the SQL query and date logic.}
+\begin{itemize}[leftmargin=*]
+    \followup{How would you identify the incorrect transaction?}{Query all \texttt{bills} for that \texttt{user\_id} in that month and compare each row against the user's expected list.}
+    \followup{How would you verify the SQL aggregation?}{Run the exact \texttt{SUM(amount)} query directly in SQL for \texttt{status = 'paid'} and check if unpaid/overdue or wrong-currency bills were included/excluded.}
+    \followup{Could date and timezone handling cause errors?}{Yes! A bill near midnight on the 1st/31st in UTC vs local timezone (e.g., IST) can shift into the wrong month.}
+    \followup{How would you check for duplicate entries?}{Group by \texttt{(provider, amount, due\_date)} with \texttt{HAVING COUNT(*) > 1}.}
+    \followup{How would you reproduce the issue?}{Write a Pytest test case mirroring the user's exact bills, statuses, and dates.}
+    \followup{How would you prevent the same problem from happening again?}{Standardize timezone handling, enforce duplicate checks, and keep the regression test in CI.}
+\end{itemize}
+
+\qa{Q41. How would you redesign the application to support multiple users securely?}{
+BillWise already supports multi-user isolation via \texttt{users}, JWT auth, and user-scoped queries; to harden it further, add refresh tokens, rate limiting, and audit logs.}
+\begin{itemize}[leftmargin=*]
+    \followup{How would you design the users table?}{\texttt{id} (UUID PK), \texttt{email} (unique, indexed), \texttt{password\_hash}, \texttt{created\_at}.}
+    \followup{How would you associate transactions with users?}{Via a non-null, indexed \texttt{user\_id} foreign key on \texttt{bills} and \texttt{subscriptions}.}
+    \followup{What authentication mechanism would you use?}{JWT access tokens (short-lived) with bcrypt password hashing and optional refresh tokens.}
+    \followup{How would you protect API endpoints?}{Require \texttt{Depends(get\_current\_user)} on all protected routes and verify \texttt{record.user\_id == current\_user.id}.}
+    \followup{How would you prevent SQL injection?}{Always use SQLAlchemy's parameterized ORM queries, never string-formatted raw SQL.}
+    \followup{How would you protect API keys and sensitive data?}{Store secrets in environment variables/secret managers, use HTTPS, and never return \texttt{password\_hash} in API responses.}
+\end{itemize}
+
+\qa{Q42. Suppose the OpenAI API is unavailable for two hours. Should BillWise stop working completely?}{
+No. Only AI auto-extraction should degrade; everything else must keep working.}
+\begin{itemize}[leftmargin=*]
+    \followup{Which functionalities should continue working?}{Auth, manual bill creation/editing, mark-paid, subscriptions, dashboard stats/charts, and email reminders.}
+    \followup{Could you implement rule-based categorization as a fallback?}{Yes, a simple keyword/dictionary lookup (e.g., ``Netflix'' $\rightarrow$ Entertainment) works offline with zero cost.}
+    \followup{Could you queue receipt-processing requests?}{Yes, save the uploaded file, mark status as \texttt{pending\_extraction}, and push a job to a retry queue.}
+    \followup{How would the user know that a transaction is awaiting processing?}{Show a clear ``Processing / Queued'' badge in the UI and notify them when ready.}
+    \followup{How would the system resume processing once the API becomes available?}{The background worker retries queued jobs with exponential backoff until OpenAI responds.}
+\end{itemize}
+
+\qa{Q43. How would you improve the response time of BillWise?}{
+Profile slow endpoints, optimize SQL queries, cache dashboard aggregates, and offload slow I/O.}
+\begin{itemize}[leftmargin=*]
+    \followup{How would you identify the bottleneck?}{Measure per-endpoint latency, enable SQL query timing (\texttt{EXPLAIN ANALYZE}), and trace external API call durations.}
+    \followup{Would you optimize SQL queries?}{Yes, add composite indexes on \texttt{(user\_id, status, due\_date)} and combine multiple dashboard count/sum queries.}
+    \followup{Would you introduce caching?}{Yes, cache \texttt{/dashboard/stats} and \texttt{/dashboard/charts} in Redis and invalidate on bill/subscription changes.}
+    \followup{Would asynchronous API calls help?}{Yes, \texttt{AsyncOpenAI} and async DB drivers prevent blocking under concurrent load.}
+    \followup{Would you process receipts in the background?}{Yes, for large files or slow LLMs, background processing keeps API responses instant.}
+    \followup{What performance metrics would you monitor?}{p50/p95/p99 latency, DB query duration, cache hit rate, and error rate.}
+\end{itemize}
+
+\qa{Q44. Suppose I ask you to remove OpenAI completely from BillWise. How would you implement the three workflows?}{
+Replace OpenAI with local OCR + regex/rules for parsing, a lightweight ML/keyword classifier for categorization, and SQL/Python for insights.}
+\begin{itemize}[leftmargin=*]
+    \followup{How would you implement receipt parsing?}{Use \texttt{pdfplumber} for PDFs and \textbf{Tesseract OCR} (or PaddleOCR) for images, then regex/heuristics to extract dates, amounts, and totals.}
+    \followup{Could you use traditional OCR?}{Yes, Tesseract OCR is free and runs locally, though regex parsing is more brittle on varied receipt layouts.}
+    \followup{How would you build an expense categorization ML model?}{Train a TF-IDF + Logistic Regression / LinearSVC classifier in scikit-learn on labeled merchant descriptions.}
+    \followup{Could you use keyword-based classification?}{Yes, a dictionary/regex rule engine handles common merchants immediately as a baseline.}
+    \followup{How would you generate spending insights using SQL and Python?}{Use SQL aggregations and Python/pandas rules to detect month-over-month spikes, top providers, and upcoming due totals.}
+    \followup{What would be the trade-offs?}{Zero API cost, full privacy, and low latency --- at the cost of lower accuracy on messy/unseen receipt layouts.}
+\end{itemize}
+
+\qa{Q45. What is the biggest technical weakness in your BillWise project, and how would you fix it?}{
+Synchronous OpenAI extraction inside the request cycle without caching, rate limiting, or duplicate-receipt detection.}
+\begin{itemize}[leftmargin=*]
+    \followup{What is the biggest scalability limitation?}{Synchronous external OpenAI calls and lack of Redis caching on dashboard analytics.}
+    \followup{What is the biggest security concern?}{No rate limiting on \texttt{/auth/*} and \texttt{/bills/extract} (which could allow brute-force login or OpenAI cost abuse), plus ensuring strong \texttt{JWT\_SECRET} management in production.}
+    \followup{What happens when an external dependency fails?}{If OpenAI or SMTP fails, extraction/reminders fail for that run; adding a retry queue and fallback keeps the core app resilient.}
+    \followup{What would you change in the database design?}{Add composite indexes on \texttt{(user\_id, status, due\_date)}, a \texttt{receipt\_hash} column for deduplication, and a normalized \texttt{categories} table.}
+    \followup{What would you improve if you had another month?}{Add Redis caching + rate limiting, async OpenAI + background job queue, receipt deduplication, multi-currency conversion, and full CI/CD.}
+\end{itemize}
+
+\end{document}
+

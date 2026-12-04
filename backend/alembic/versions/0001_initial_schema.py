@@ -28,8 +28,12 @@ def upgrade():
     )
     op.create_index("ix_users_email", "users", ["email"], unique=True)
 
-    billing_period_enum = postgresql.ENUM("one_time", "monthly", "yearly", name="billing_period")
-    bill_status_enum = postgresql.ENUM("unpaid", "paid", "overdue", name="bill_status")
+    billing_period_enum = postgresql.ENUM(
+        "one_time", "monthly", "yearly", name="billing_period", create_type=False
+    )
+    bill_status_enum = postgresql.ENUM(
+        "unpaid", "paid", "overdue", name="bill_status", create_type=False
+    )
     billing_period_enum.create(op.get_bind(), checkfirst=True)
     bill_status_enum.create(op.get_bind(), checkfirst=True)
 

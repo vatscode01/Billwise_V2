@@ -1,0 +1,256 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=0.8in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{listings}
+\usepackage{hyperref}
+\usepackage{parskip}
+\usepackage{titlesec}
+\usepackage{booktabs}
+
+\definecolor{primary}{RGB}{24, 90, 157}
+\definecolor{accent}{RGB}{45, 55, 72}
+\definecolor{codebg}{RGB}{245, 247, 250}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=primary,
+    urlcolor=primary
+}
+
+\titleformat{\section}{\Large\bfseries\color{primary}}{}{0em}{}[\titlerule]
+\titleformat{\subsection}{\large\bfseries\color{accent}}{}{0em}{}
+
+\lstset{
+    basicstyle=\ttfamily\small,
+    backgroundcolor=\color{codebg},
+    frame=single,
+    rulecolor=\color{gray!30},
+    breaklines=true,
+    showstringspaces=false
+}
+
+\title{\textbf{BillWise --- Complete System Architecture \& Operations Guide}}
+\author{Full-Stack Architecture, Data Flows, and Situational Playbook}
+\date{}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\newpage
+
+% ==============================================================================
+\section{1. High-Level System Overview}
+% ==============================================================================
+
+\textbf{BillWise} is a full-stack personal bill and subscription tracker built as a containerized three-tier web application:
+
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Frontend Tier (\texttt{frontend/}):} A Next.js 14 (App Router, React 18, TypeScript, Tailwind CSS) single-page/SSR client running on port \texttt{3000}.
+    \item \textbf{Backend API Tier (\texttt{backend/}):} A Python FastAPI REST API served by Uvicorn on port \texttt{8000}, responsible for authentication, business logic, AI invoice extraction, analytics, and scheduled email reminders.
+    \item \textbf{Database Tier (\texttt{postgres}):} PostgreSQL 16 (\texttt{postgres:16-alpine}) storing users, bills, and subscriptions, with schema versions managed by Alembic. (SQLite is used in lightweight/test setups.)
+    \item \textbf{External Services:}
+    \begin{itemize}
+        \item \textbf{OpenAI API (\texttt{gpt-4o-mini}):} Extracts structured bill fields from uploaded PDFs and receipt images.
+        \item \textbf{SMTP Mail Server (e.g., Gmail):} Delivers daily bill-due reminder emails via \texttt{fastapi-mail}.
+    \end{itemize}
+    \item \textbf{Production Reverse Proxy (\texttt{nginx/nginx.prod.conf}):} In production (\texttt{docker-compose.prod.yml}), Nginx sits in front of both frontend and backend, handling HTTPS, security headers, and large file uploads for AI extraction.
+\end{enumerate}
+
+\subsection*{Container Topology (\texttt{docker-compose.yml})}
+\begin{lstlisting}
+[ User Browser ]
+       |
+       | HTTP :3000 (UI) / HTTP :8000 (API calls from browser)
+       v
++--------------------+        REST/JSON + Bearer JWT        +----------------------+
+|  frontend (:3000)  | -----------------------------------> |   backend (:8000)    |
+|  Next.js 14        |                                      |   FastAPI + Uvicorn  |
++--------------------+                                      |   + APScheduler      |
+                                                            +----------+-----------+
+                                                                       |
+                      +------------------------------------------------+-----------------------+
+                      |                                                |                       |
+                      v                                                v                       v
+           +---------------------+                          +--------------------+   +------------------+
+           |  postgres (:5432)   |                          |   OpenAI API       |   |   SMTP Server    |
+           |  Host port :5433    |                          |   (gpt-4o-mini)    |   |   (fastapi-mail) |
+           |  Vol: billwise_pgdata                          +--------------------+   +------------------+
+           +---------------------+
+\end{lstlisting}
+
+% ==============================================================================
+\section{2. Backend Architecture (\texttt{backend/app/})}
+% ==============================================================================
+
+The backend is cleanly layered so each concern lives in its own module:
+
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Entrypoint (\texttt{app/main.py}):}
+    \begin{itemize}
+        \item Initializes the \texttt{FastAPI} app with a \texttt{lifespan} context manager that starts \texttt{APScheduler} on boot and stops it cleanly on shutdown.
+        \item Configures \texttt{CORSMiddleware} using \texttt{CORS\_ORIGINS} (defaulting to \texttt{http://localhost:3000}).
+        \item Mounts four API routers (\texttt{auth}, \texttt{bills}, \texttt{subscriptions}, \texttt{dashboard}) and exposes \texttt{GET /health} as a Docker/load-balancer liveness probe.
+    \end{itemize}
+
+    \item \textbf{Configuration (\texttt{app/core/config.py}):}
+    Uses Pydantic \texttt{BaseSettings} to load \texttt{DATABASE\_URL}, \texttt{JWT\_SECRET}, \texttt{OPENAI\_API\_KEY}, \texttt{CORS\_ORIGINS}, and SMTP settings from \texttt{backend/.env} / environment variables.
+
+    \item \textbf{Database Connection (\texttt{app/database.py}):}
+    Creates the SQLAlchemy \texttt{engine} (with \texttt{pool\_pre\_ping=True} to recover dropped connections) and \texttt{SessionLocal}. The \texttt{get\_db()} generator dependency yields a fresh session per HTTP request and always closes it in \texttt{finally}.
+
+    \item \textbf{Authentication Guard (\texttt{app/deps.py}):}
+    \texttt{get\_current\_user()} uses \texttt{OAuth2PasswordBearer(tokenUrl="/auth/login")} to extract the Bearer token, decodes the JWT via \texttt{decode\_access\_token()}, converts the \texttt{sub} claim to a UUID, and loads the \texttt{User} from PostgreSQL. Any failure raises \texttt{401 Unauthorized}.
+
+    \item \textbf{ORM Models (\texttt{app/models/}):}
+    \begin{itemize}
+        \item \texttt{User} (\texttt{users}): \texttt{id} (UUID PK), \texttt{email} (unique, indexed), \texttt{password\_hash}, timestamps.
+        \item \texttt{Bill} (\texttt{bills}): \texttt{id} (UUID PK), \texttt{user\_id} (UUID FK $\rightarrow$ \texttt{users.id}, indexed), \texttt{provider}, \texttt{amount} (\texttt{Numeric(12,2)}), \texttt{currency}, \texttt{due\_date}, \texttt{billing\_period} enum (\texttt{one\_time}, \texttt{monthly}, \texttt{yearly}), \texttt{status} enum (\texttt{unpaid}, \texttt{paid}, \texttt{overdue}), \texttt{notes}, timestamps.
+        \item \texttt{Subscription} (\texttt{subscriptions}): \texttt{id} (UUID PK), \texttt{user\_id} (UUID FK $\rightarrow$ \texttt{users.id}, indexed), \texttt{name}, \texttt{provider}, \texttt{amount} (\texttt{Numeric(12,2)}), \texttt{currency}, \texttt{billing\_cycle} enum (\texttt{monthly}, \texttt{yearly}), \texttt{next\_renewal}, \texttt{status} enum (\texttt{active}, \texttt{cancelled}), timestamps.
+    \end{itemize}
+
+    \item \textbf{Pydantic Schemas (\texttt{app/schemas/}):}
+    Validate incoming requests and serialize outgoing responses (\texttt{UserRegister}, \texttt{BillCreate}, \texttt{BillUpdate}, \texttt{SubscriptionCreate}, \texttt{DashboardStats}, \texttt{ExtractedBillData}). Money uses \texttt{Decimal} with \texttt{gt=0}, and currencies are auto-uppercased to 3-letter codes.
+
+    \item \textbf{Routers (\texttt{app/routers/}):}
+    \begin{itemize}
+        \item \texttt{auth.py}: \texttt{POST /auth/register}, \texttt{POST /auth/login}.
+        \item \texttt{bills.py}: \texttt{POST/GET /bills}, \texttt{GET/PUT/DELETE /bills/\{bill\_id\}}, \texttt{POST /bills/\{bill\_id\}/mark-paid}, \texttt{POST /bills/extract}.
+        \item \texttt{subscriptions.py}: \texttt{POST/GET /subscriptions}, \texttt{GET/PUT/DELETE /subscriptions/\{sub\_id\}}.
+        \item \texttt{dashboard.py}: \texttt{GET /dashboard/stats}, \texttt{GET /dashboard/charts}.
+    \end{itemize}
+
+    \item \textbf{Core Services (\texttt{app/core/}):}
+    \texttt{security.py} (bcrypt + JWT), \texttt{document.py} (\texttt{pdfplumber} + base64 encoding), \texttt{ai.py} (OpenAI structured extraction), \texttt{email.py} (HTML email builder + \texttt{FastMail}), and \texttt{scheduler.py} (APScheduler daily cron).
+\end{itemize}
+
+% ==============================================================================
+\section{3. Frontend Architecture (\texttt{frontend/})}
+% ==============================================================================
+
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Pages (\texttt{frontend/app/}):}
+    Next.js App Router pages for \texttt{/login}, \texttt{/register}, \texttt{/dashboard}, \texttt{/dashboard/upload}, \texttt{/bills}, and \texttt{/subscriptions}.
+    \item \textbf{Auth State (\texttt{frontend/lib/auth-context.tsx}):}
+    Provides \texttt{AuthProvider} and \texttt{useAuth()}. Stores \texttt{\{token, user\}} in \texttt{localStorage} under \texttt{"billwise\_auth"}. After \texttt{register()}, it automatically calls \texttt{login()} and redirects to \texttt{/dashboard}.
+    \item \textbf{Route Protection (\texttt{frontend/components/ProtectedRoute.tsx}):}
+    Wraps authenticated pages and redirects unauthenticated users to \texttt{/login}.
+    \item \textbf{API Client (\texttt{frontend/lib/api.ts}):}
+    A typed \texttt{fetch} wrapper around \texttt{NEXT\_PUBLIC\_API\_URL} (default \texttt{http://localhost:8000}). Automatically attaches \texttt{Authorization: Bearer <token>}, handles \texttt{204 No Content}, and throws structured \texttt{ApiError(message, status)} on non-2xx responses.
+    \item \textbf{UI Components (\texttt{frontend/components/}):}
+    \texttt{Navbar}, \texttt{BillFormModal}, \texttt{SubscriptionFormModal}, and \texttt{ConfirmDialog}.
+\end{itemize}
+
+% ==============================================================================
+\section{4. What Happens Step-by-Step (Core Workflows)}
+% ==============================================================================
+
+\subsection*{4.1 Startup & Database Initialization}
+\begin{enumerate}[leftmargin=*]
+    \item \texttt{postgres} starts and passes its \texttt{pg\_isready} healthcheck.
+    \item \texttt{backend} runs \texttt{alembic upgrade head}, applying migrations \texttt{0001} (\texttt{users}, \texttt{bills}) and \texttt{0002} (\texttt{subscriptions}) to PostgreSQL.
+    \item Uvicorn starts FastAPI on port \texttt{8000}. FastAPI's \texttt{lifespan} starts \texttt{APScheduler}, scheduling \texttt{\_send\_upcoming\_reminders} daily at \texttt{08:00}.
+    \item Once \texttt{backend} passes \texttt{GET /health}, \texttt{frontend} starts its standalone Next.js server on port \texttt{3000}.
+\end{enumerate}
+
+\subsection*{4.2 Registration & Login Flow}
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Register:} User submits email and password ($\ge 8$ chars) to \texttt{POST /auth/register}. Backend checks for duplicate email (\texttt{400} if found), hashes password with \texttt{bcrypt}, inserts into \texttt{users}, and returns \texttt{201 Created}.
+    \item \textbf{Login:} Frontend calls \texttt{POST /auth/login}. Backend verifies password with \texttt{pwd\_context.verify()}. If wrong email or password, it returns the exact same \texttt{401} message (\texttt{"Invalid email or password"}) so attackers cannot enumerate valid emails.
+    \item \textbf{Token Issuance:} Backend signs a JWT (\texttt{HS256}) containing \texttt{sub = user.id} and \texttt{exp = now + 60 mins}, and returns \texttt{TokenOut}. Frontend saves it to \texttt{localStorage}.
+\end{enumerate}
+
+\subsection*{4.3 Creating, Updating, and Securing Bills}
+\begin{enumerate}[leftmargin=*]
+    \item Frontend sends \texttt{POST /bills} with Bearer JWT and JSON body.
+    \item \texttt{get\_current\_user} validates the JWT and loads the \texttt{User}.
+    \item Pydantic validates \texttt{BillCreate} (\texttt{amount > 0}, 3-letter uppercase currency, valid date/enum).
+    \item SQLAlchemy inserts the row with \texttt{user\_id = user.id} and returns \texttt{201 Created}.
+    \item For single-item routes (\texttt{GET/PUT/DELETE /bills/\{bill\_id\}} and \texttt{mark-paid}), \texttt{\_get\_owned\_bill\_or\_404} filters by both \texttt{Bill.id == bill\_id} and \texttt{Bill.user\_id == user.id}. Updating uses \texttt{model\_dump(exclude\_unset=True)} so only provided fields change.
+\end{enumerate}
+
+\subsection*{4.4 AI Receipt / Invoice Extraction Pipeline (\texttt{POST /bills/extract})}
+\begin{enumerate}[leftmargin=*]
+    \item User uploads a file from \texttt{/dashboard/upload}. Backend checks \texttt{content\_type} is \texttt{application/pdf}, \texttt{image/jpeg}, or \texttt{image/png} (otherwise \texttt{400}).
+    \item File is saved to a temporary path via \texttt{tempfile.NamedTemporaryFile}.
+    \item \textbf{If PDF:} \texttt{pdfplumber} extracts text page-by-page (\texttt{extract\_text\_from\_pdf}). If empty (e.g., scanned PDF with no text layer), it raises \texttt{400}. Otherwise it calls \texttt{extract\_bill\_data\_from\_text(text)}.
+    \item \textbf{If Image:} \texttt{encode\_image\_to\_base64()} encodes the image and calls \texttt{extract\_bill\_data\_from\_image()} (GPT-4o-mini Vision).
+    \item \textbf{Structured Output:} Both functions call \texttt{client.beta.chat.completions.parse(model="gpt-4o-mini", ..., response\_format=ExtractedBillData)} so OpenAI returns fields mapped directly to \texttt{ExtractedBillData} (\texttt{provider}, \texttt{amount}, \texttt{currency}, \texttt{due\_date}, \texttt{billing\_period}).
+    \item \textbf{Cleanup & Review:} The \texttt{finally} block always deletes the temp file. The extracted JSON pre-fills the frontend form so the user can review/edit before saving via \texttt{POST /bills}.
+\end{enumerate}
+
+\subsection*{4.5 Dashboard Analytics (\texttt{/dashboard/stats} \& \texttt{/dashboard/charts})}
+All analytics are computed directly in SQL (never by an LLM) scoped to \texttt{user.id}:
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Currency Selection:} \texttt{\_primary\_currency} picks the user's most common bill currency (defaulting to \texttt{"INR"}).
+    \item \textbf{KPI Cards:} Computes \texttt{upcoming} (unpaid, \texttt{due\_date >= today}), \texttt{overdue} (unpaid, \texttt{due\_date < today}), \texttt{paid\_this\_month} (paid in current year/month), and \texttt{recurring\_monthly} (active subscriptions, normalizing yearly plans as \texttt{amount / 12}).
+    \item \textbf{Charts:} Builds a 6-month history of paid bills (zero-filling months with no payments) and the top 5 providers by paid total.
+\end{itemize}
+
+\subsection*{4.6 Automated Daily Email Reminders}
+Every day at \texttt{08:00}, \texttt{APScheduler} runs \texttt{\_send\_upcoming\_reminders()}:
+\begin{enumerate}[leftmargin=*]
+    \item If \texttt{REMINDER\_DAYS\_BEFORE <= 0}, it exits immediately.
+    \item Computes \texttt{target\_date = today + timedelta(days=REMINDER\_DAYS\_BEFORE)}.
+    \item Queries all \texttt{unpaid} bills due on \texttt{target\_date}, loads each bill's \texttt{owner.email}, and sends an HTML reminder email via \texttt{FastMail} SMTP.
+\end{enumerate}
+
+% ==============================================================================
+\section{5. Situational Playbook: What Will We Do in What Situation?}
+% ==============================================================================
+
+\begin{table}[h!]
+\centering
+\small
+\begin{tabular}{@{}p{4.3cm}p{5.2cm}p{6.0cm}@{}}
+\toprule
+\textbf{Situation / Failure} & \textbf{Current Behavior in BillWise} & \textbf{What We Do / How to Handle It} \\
+\midrule
+User sends invalid or expired JWT & \texttt{get\_current\_user} catches \texttt{JWTError} and returns \texttt{401 Unauthorized}. & Frontend clears token / redirects to \texttt{/login} so user re-authenticates. \\
+\addlinespace
+User tries to access another user's bill/subscription & \texttt{\_get\_owned\_*\_or\_404} filters by \texttt{user\_id} and returns \texttt{404 Not Found}. & Returning \texttt{404} instead of \texttt{403} avoids leaking whether the ID exists. \\
+\addlinespace
+Bad input payload (e.g., negative amount, bad date) & Pydantic rejects it automatically with \texttt{422 Unprocessable Entity}. & Frontend displays field validation errors; data never reaches the DB. \\
+\addlinespace
+Unsupported file uploaded to \texttt{/bills/extract} & Endpoint checks MIME type and returns \texttt{400 Bad Request}. & Prompt user to upload PDF, JPEG, or PNG. \\
+\addlinespace
+Scanned PDF with no selectable text & \texttt{extract\_text\_from\_pdf} returns empty string; endpoint returns \texttt{400}. & Ask user to upload a PNG/JPEG screenshot (uses Vision) or add OCR fallback. \\
+\addlinespace
+\texttt{OPENAI\_API\_KEY} missing or OpenAI API is down/slow & \texttt{extract\_bill\_data\_*} raises error; \texttt{/bills/extract} returns \texttt{500} and cleans up temp file. & Core app (CRUD, dashboard, reminders) keeps working; user enters bill manually. At scale, add timeouts, retries, and a background queue. \\
+\addlinespace
+AI extracts wrong amount or date & \texttt{/bills/extract} only returns a preview; it does not save to DB. & User verifies and corrects the pre-filled form before submitting \texttt{POST /bills}. \\
+\addlinespace
+\texttt{MAIL\_USERNAME} not set or SMTP fails & \texttt{send\_bill\_reminder} logs a warning/error and skips without crashing the app. & Configure valid SMTP credentials (e.g., Gmail App Password) in \texttt{backend/.env}. \\
+\addlinespace
+Port \texttt{5432} already in use on host machine & Docker fails to bind host port \texttt{5432}. & Remap host port in \texttt{docker-compose.yml} (e.g., \texttt{5433:5432}); internal container traffic stays \texttt{postgres:5432}. \\
+\addlinespace
+Traffic spikes (1,000+ concurrent requests) & Single Uvicorn worker + sync OpenAI calls can saturate. & Run multiple workers behind Nginx/ALB, switch to \texttt{AsyncOpenAI}, cache \texttt{/dashboard/*} in Redis, and add rate limiting. \\
+\addlinespace
+Duplicate receipt uploads & User reviews form manually before saving. & At scale, store SHA-256 hash of uploaded file + unique constraint on \texttt{(user\_id, receipt\_hash)}. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ==============================================================================
+\section{6. Testing & Verification Architecture}
+% ==============================================================================
+
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Backend Tests (\texttt{backend/tests/}):} Uses \textbf{Pytest} and FastAPI \texttt{TestClient} with isolated test fixtures in \texttt{conftest.py}:
+    \begin{itemize}
+        \item \texttt{test\_auth.py}: Registration, duplicate email rejection, login, and invalid credentials.
+        \item \texttt{test\_bills.py}: Bill CRUD, status filtering, \texttt{mark-paid}, and cross-user ownership isolation (\texttt{404}).
+        \item \texttt{test\_subscriptions.py}: Subscription CRUD, cycle normalization, and ownership checks.
+        \item \texttt{test\_dashboard.py}: KPI stat calculations, currency selection, 6-month charts, and top-5 providers.
+        \item \texttt{test\_extraction.py}: File type validation and mocked OpenAI extraction responses (fast, free, deterministic).
+        \item \texttt{test\_reminders.py}: Reminder date matching and mocked email delivery.
+    \end{itemize}
+    \item \textbf{Frontend E2E Tests (\texttt{frontend/e2e/}):} Uses \textbf{Playwright} (\texttt{auth.spec.ts}, \texttt{bills.spec.ts}) to verify real browser flows end-to-end.
+\end{itemize}
+
+\end{document}
+
